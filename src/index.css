@@ -1,0 +1,302 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --board-light: #f0d9b5;
+  --board-dark:  #b58863;
+  --accent:      #4f7942;
+  --bg-main:     #1a1a2e;
+  --bg-panel:    #16213e;
+  --bg-card:     #0f3460;
+  --text-primary: #e0e0e0;
+  --text-secondary: #a0a0b0;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: "Inter", sans-serif;
+  background-color: var(--bg-main);
+  color: var(--text-primary);
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+/* ── Piece Styles ───────────────────────────────────────────────────────────── */
+
+.chess-piece {
+  user-select: none;
+  line-height: 1;
+  transition: transform 0.1s ease;
+}
+
+.chess-piece:hover {
+  transform: scale(1.12);
+}
+
+.black-piece { color: #0a0a0a; }
+.white-piece { color: #fafafa; }
+
+/* ── Board Squares ──────────────────────────────────────────────────────────── */
+
+.board-square {
+  transition: background-color 0.15s ease;
+  cursor: pointer;
+  position: relative;
+}
+
+/* Valid move dot */
+.valid-move-dot::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: 30%;
+  height: 30%;
+  border-radius: 50%;
+  background: rgba(0,0,0,0.25);
+  pointer-events: none;
+}
+
+/* Valid move ring (capture available) */
+.valid-move-ring::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  border: 4px solid rgba(0,0,0,0.25);
+  pointer-events: none;
+}
+
+/* ── Scrollbar ──────────────────────────────────────────────────────────────── */
+
+::-webkit-scrollbar       { width: 6px; }
+::-webkit-scrollbar-track { background: rgba(255,255,255,0.05); border-radius: 3px; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.2); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.35); }
+
+/* ── Inline Animation Keyframes ─────────────────────────────────────────────── */
+
+/* King in check */
+@keyframes pulseRed {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239,68,68,0.7); }
+  50%       { box-shadow: 0 0 0 10px rgba(239,68,68,0); }
+}
+.king-in-check { animation: pulseRed 1s ease infinite; }
+
+/* Move history slide-in */
+@keyframes slideIn {
+  from { opacity: 0; transform: translateX(-6px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+.move-entry { animation: slideIn 0.2s ease; }
+
+/* Active player dot */
+@keyframes dotPulse {
+  0%, 100% { opacity: 1;   }
+  50%       { opacity: 0.5; }
+}
+.status-dot-pulse { animation: dotPulse 1.4s ease-in-out infinite; }
+
+/* ── Chess Clock ────────────────────────────────────────────────────────────── */
+
+.chess-clock { min-height: 52px; }
+
+.clock-active {
+  box-shadow: 0 0 0 1px rgba(99,102,241,0.3), 0 4px 16px rgba(99,102,241,0.15);
+}
+
+@keyframes tickPulse {
+  0%, 100% { transform: scale(1);   opacity: 1;   }
+  50%       { transform: scale(1.5); opacity: 0.6; }
+}
+.clock-tick { animation: tickPulse 1s ease-in-out infinite; }
+
+@keyframes lowTimeFlash {
+  0%, 100% { opacity: 1;   }
+  50%       { opacity: 0.5; }
+}
+.low-time-pulse { animation: lowTimeFlash 0.75s ease-in-out infinite; }
+
+@keyframes dotGlow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(99,102,241,0.5); }
+  50%       { box-shadow: 0 0 0 5px rgba(99,102,241,0); }
+}
+.shadow-glow { animation: dotGlow 1.5s ease-in-out infinite; }
+
+/* ── AI Thinking Indicator ───────────────────────────────────────────────────── */
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.thinking-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid rgba(167, 139, 250, 0.3);
+  border-top-color: #a78bfa;
+  animation: spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+/* Animated ellipsis for "thinking..." */
+.thinking-dots span { opacity: 0; animation: dotFade 1.4s ease-in-out infinite; }
+.thinking-dots span:nth-child(2) { animation-delay: 0.2s; }
+.thinking-dots span:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes dotFade {
+  0%, 60%, 100% { opacity: 0; }
+  30%            { opacity: 1; }
+}
+
+/* ── Checkmate / Game-End Overlay ───────────────────────────────────────────── */
+
+
+.checkmate-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(7, 9, 13, 0.82);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  animation: fadeIn 0.35s ease;
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+.checkmate-card {
+  position: relative;
+  text-align: center;
+  padding: 3rem 4rem;
+  border-radius: 1.75rem;
+  background: linear-gradient(145deg, #1e1b4b 0%, #1a1a2e 55%, #0f172a 100%);
+  border: 1px solid rgba(99,102,241,0.45);
+  box-shadow:
+    0 30px 90px rgba(0,0,0,0.65),
+    0 0 0 1px rgba(99,102,241,0.12),
+    inset 0 1px 0 rgba(255,255,255,0.06);
+  max-width: 480px;
+  width: 90vw;
+  animation: cardIn 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes cardIn {
+  from { opacity: 0; transform: scale(0.78) translateY(20px); }
+  to   { opacity: 1; transform: scale(1)    translateY(0);    }
+}
+
+.overlay-icon {
+  font-size: 4rem;
+  margin-bottom: 1rem;
+  animation: iconBounce 1.8s ease-in-out infinite;
+  display: block;
+}
+
+@keyframes iconBounce {
+  0%, 100% { transform: translateY(0);     }
+  50%       { transform: translateY(-12px); }
+}
+
+.overlay-headline {
+  font-size: 2.75rem;
+  font-weight: 900;
+  letter-spacing: 0.15em;
+  margin-bottom: 0.5rem;
+  background: linear-gradient(135deg, #ffffff 0%, #c7d2fe 60%, #818cf8 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  line-height: 1.1;
+}
+
+.overlay-new-game-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.9rem 2.75rem;
+  background: linear-gradient(135deg, #4f46e5, #7c3aed);
+  color: #fff;
+  font-family: "Inter", sans-serif;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  border: none;
+  border-radius: 0.875rem;
+  cursor: pointer;
+  box-shadow: 0 4px 20px rgba(79,70,229,0.45);
+  transition: all 0.18s ease;
+}
+
+.overlay-new-game-btn:hover {
+  background: linear-gradient(135deg, #4338ca, #6d28d9);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 28px rgba(79,70,229,0.55);
+}
+
+.overlay-new-game-btn:active {
+  transform: translateY(0);
+  box-shadow: 0 3px 12px rgba(79,70,229,0.4);
+}
+
+/* ── Captured Piece Icons ────────────────────────────────────────────────────── */
+
+/* Pop-in animation when a piece is captured */
+@keyframes pieceAppear {
+  from { opacity: 0; transform: scale(0.2) rotate(-15deg); }
+  to   { opacity: 1; transform: scale(1)   rotate(0deg);   }
+}
+
+.captured-piece-icon {
+  display: inline-block;
+  animation: pieceAppear 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* ── Player Panels ────────────────────────────────────────────────────────────── */
+
+.player-panel {
+  min-height: 36px;
+}
+
+.panel-active {
+  border-color: rgba(99, 102, 241, 0.5);
+  background: rgba(99, 102, 241, 0.10);
+  box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.2), 0 4px 16px rgba(99, 102, 241, 0.12);
+}
+
+.panel-inactive {
+  border-color: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.panel-dead {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+/* ── Material Balance Bar ─────────────────────────────────────────────────────── */
+
+.bg-white\/8 { background-color: rgba(255,255,255,0.08); }
+
+/* ── Tailwind gap-fill utilities ────────────────────────────────────────────── */
+
+
+.hover\:bg-white\/12:hover { background-color: rgba(255,255,255,0.12); }
+.bg-white\/3               { background-color: rgba(255,255,255,0.03); }
+.bg-white\/4               { background-color: rgba(255,255,255,0.04); }
+.border-white\/8           { border-color:     rgba(255,255,255,0.08); }
+.hover\:bg-white\/8:hover  { background-color: rgba(255,255,255,0.08); }
