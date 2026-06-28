@@ -16,9 +16,10 @@ import { useEffect, useRef, useCallback, useState } from 'react';
 const STOCKFISH_CDN = 'https://cdn.jsdelivr.net/npm/stockfish.js@10.0.2/stockfish.js';
 
 const DEPTHS = {
-  easy:   4,
-  medium: 10,
-  hard:   16,
+  easy:     4,
+  medium:   10,
+  hard:     16,
+  advanced: 20,
 };
 
 const createWorker = () => {
