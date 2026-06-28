@@ -10,6 +10,9 @@
  *  • Material tracking (capturedPieces)
  *  • Player vs AI via Stockfish (easy/medium/hard)
  *  • AI thinking indicator + blocked human interaction while AI thinks
+ *  • AI last-move highlight (amber pulse, 2.5 s auto-clear)
+ *  • Move history navigation (viewingIndex, navigateToMove, prevMove, nextMove)
+ *  • Full game-state persistence via localStorage
  */
 
 import { useState, useCallback, useEffect, useRef } from 'react';
@@ -27,10 +30,23 @@ const INITIAL_CASTLING = {
   black: { kingSide: true, queenSide: true },
 };
 
-const AI_DELAYS   = { easy: 450, medium: 650, hard: 950 };
+const AI_DELAYS   = { easy: 450, medium: 650, hard: 950, advanced: 1300 };
+const AI_HIGHLIGHT_MS = 2500;
 
 // UCI promo char → internal piece type
 const UCI_PROMO = { q: PIECES.QUEEN, r: PIECES.ROOK, b: PIECES.BISHOP, n: PIECES.KNIGHT };
+
+// ─── Persistence ────────────────────────────────────────────────────────────────
+const STORAGE_KEY = 'chess_game_v2';
+
+function tryLoadSaved() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
 
 // ─── Helpers ────────────────────────────────────────────────────────────────────
 const buildMoveNotation = (piece, from, to, isCapture, isCastle, isCheck, isCheckmate, isEP, promoType) => {
@@ -54,33 +70,59 @@ const applyCastle = (board, color, toCol) => {
 
 // ─── Hook ───────────────────────────────────────────────────────────────────────
 export const useChessGame = () => {
-  // ── Board & game state ───────────────────────────────────────────────────────
-  const [board,            setBoard]            = useState(getInitialBoard());
-  const [currentPlayer,    setCurrentPlayer]    = useState(COLORS.WHITE);
+
+  // ── Load persisted state once on mount ───────────────────────────────────────
+  const savedRef         = useRef(null);
+  const savedLoadedRef   = useRef(false);
+  if (!savedLoadedRef.current) {
+    savedLoadedRef.current = true;
+    savedRef.current = tryLoadSaved();
+  }
+  const saved = savedRef.current;
+
+  // ── Board & game state (lazy-init from localStorage) ─────────────────────────
+  const [board,            setBoard]            = useState(() => saved?.board          ?? getInitialBoard());
+  const [currentPlayer,    setCurrentPlayer]    = useState(() => saved?.currentPlayer  ?? COLORS.WHITE);
   const [selectedSquare,   setSelectedSquare]   = useState(null);
   const [validMoves,       setValidMoves]       = useState([]);
-  const [gameStatus,       setGameStatus]       = useState(STATUS.PLAYING);
-  const [moveHistory,      setMoveHistory]      = useState([]);
-  const [capturedPieces,   setCapturedPieces]   = useState({ white: [], black: [] });
-  const [enPassantTarget,  setEnPassantTarget]  = useState(null);
-  const [castlingRights,   setCastlingRights]   = useState(INITIAL_CASTLING);
-  const [lastMove,         setLastMove]         = useState(null);
+  const [gameStatus,       setGameStatus]       = useState(() => saved?.gameStatus     ?? STATUS.PLAYING);
+  const [moveHistory,      setMoveHistory]      = useState(() => saved?.moveHistory    ?? []);
+  const [capturedPieces,   setCapturedPieces]   = useState(() => saved?.capturedPieces ?? { white: [], black: [] });
+  const [enPassantTarget,  setEnPassantTarget]  = useState(() => saved?.enPassantTarget ?? null);
+  const [castlingRights,   setCastlingRights]   = useState(() => saved?.castlingRights ?? INITIAL_CASTLING);
+  const [lastMove,         setLastMove]         = useState(() => saved?.lastMove       ?? null);
   const [promotionPending, setPromotionPending] = useState(null);
-  const [undoStack,        setUndoStack]        = useState([]);
-  const [flipped,          setFlipped]          = useState(false);
-  const [autoFlip,         setAutoFlip]         = useState(true);
-  const [timeoutWinner,    setTimeoutWinner]    = useState(null);
-  const [selectedTimeControl, setSelectedTimeControl] = useState(300);
-  const [timerRunning,     setTimerRunning]     = useState(false);
+  const [undoStack,        setUndoStack]        = useState(() => saved?.undoStack      ?? []);
+  const [flipped,          setFlipped]          = useState(() => saved?.flipped        ?? false);
+  const [autoFlip,         setAutoFlip]         = useState(() => saved?.autoFlip       ?? true);
+  const [timeoutWinner,    setTimeoutWinner]    = useState(() => saved?.timeoutWinner  ?? null);
+  const [selectedTimeControl, setSelectedTimeControl] = useState(() => saved?.selectedTimeControl ?? 300);
+  const [timerRunning,     setTimerRunning]     = useState(() => saved?.timerRunning   ?? false);
+  // gameStarted: blocks AI from moving until user explicitly clicks "Start Game".
+  // When AI is White (goes first) and no moves played yet, stays false until
+  // the user is ready — gives unlimited time to configure settings.
+  const [gameStarted, setGameStarted] = useState(() => {
+    if (!saved) return true; // fresh app, default aiColor=BLACK, no issue
+    const aiGoesFirst = saved.aiColor === COLORS.WHITE && !saved.moveHistory?.length;
+    if (aiGoesFirst) return false; // wait for user to press Start Game
+    return saved.gameStarted ?? true;
+  });
 
-  // ── AI state ─────────────────────────────────────────────────────────────────
-  const [gameMode,      setGameModeState]   = useState('pvp');   // 'pvp' | 'pvai'
-  const [aiColor,       setAiColor]         = useState(COLORS.BLACK);
-  const [difficulty,    setDifficulty]      = useState('medium');
+  // ── AI state ──────────────────────────────────────────────────────────────────
+  const [gameMode,      setGameModeState]   = useState(() => saved?.gameMode   ?? 'pvp');
+  const [aiColor,       setAiColor]         = useState(() => saved?.aiColor    ?? COLORS.BLACK);
+  const [difficulty,    setDifficulty]      = useState(() => saved?.difficulty ?? 'medium');
   const [isAIThinking,  setIsAIThinking]    = useState(false);
+  const [aiLastMove,    setAiLastMove]      = useState(null); // { from, to }
 
-  // Ref to prevent the AI-trigger effect from re-firing for same turn
-  const aiThinkingRef = useRef(false);
+  // ── Move history navigation ───────────────────────────────────────────────────
+  // null = live; integer i = viewing undoStack[i] (state after i moves)
+  const [viewingIndex, setViewingIndex] = useState(null);
+
+  // ── Refs ──────────────────────────────────────────────────────────────────────
+  const aiThinkingRef      = useRef(false);
+  const aiLastMoveTimerRef = useRef(null);
+  const startupDelayRef    = useRef(null); // tracks the 1-s AI-first delay timer
 
   const isGameOver = (
     gameStatus === STATUS.CHECKMATE ||
@@ -88,12 +130,26 @@ export const useChessGame = () => {
     gameStatus === STATUS.TIMEOUT
   );
 
+  const isViewingHistory = viewingIndex !== null;
+
+  // ── Derived display state (board/lastMove shown may come from a snapshot) ─────
+  const displayedBoard         = isViewingHistory ? (undoStack[viewingIndex]?.board       ?? board)    : board;
+  const displayedLastMove      = isViewingHistory ? (undoStack[viewingIndex]?.lastMove    ?? null)     : lastMove;
+  const displayedCurrentPlayer = isViewingHistory ? (undoStack[viewingIndex]?.currentPlayer ?? currentPlayer) : currentPlayer;
+  // Which move index (0-based in moveHistory) is highlighted
+  // viewingIndex i means we've played i moves → highlight move[i-1]
+  // live → highlight last
+  const highlightedMoveIndex = isViewingHistory
+    ? viewingIndex - 1   // -1 when at initial position (no move highlighted)
+    : moveHistory.length - 1;
+
   // ── Sound effects ─────────────────────────────────────────────────────────────
   const {
     isMuted, toggleMute,
+    isVoiceMuted, toggleVoiceMute,
     playMove, playCapture, playCheck,
     playCheckmate, playGameEnd, playGameStart,
-    playCastle, playPromotion,
+    playCastle, playPromotion, playAIWin,
   } = useSoundEffects();
 
   // ── Timeout callback ──────────────────────────────────────────────────────────
@@ -106,10 +162,12 @@ export const useChessGame = () => {
 
   // ── Chess timer ───────────────────────────────────────────────────────────────
   const { whiteTime, blackTime, reset: resetTimer } = useChessTimer({
-    initialSeconds: selectedTimeControl ?? 0,
-    activeSide: currentPlayer,
-    running: timerRunning && !!selectedTimeControl && !isGameOver,
-    onTimeout: handleTimeout,
+    initialSeconds:  selectedTimeControl ?? 0,
+    savedWhiteTime:  saved?.whiteTime,
+    savedBlackTime:  saved?.blackTime,
+    activeSide:      currentPlayer,
+    running:         timerRunning && !!selectedTimeControl && !isGameOver,
+    onTimeout:       handleTimeout,
   });
 
   const changeTimeControl = useCallback((secs) => {
@@ -120,16 +178,39 @@ export const useChessGame = () => {
   // ── Stockfish ─────────────────────────────────────────────────────────────────
   const { getBestMove, engineReady } = useStockfish();
 
+  // ── Persistence effect ────────────────────────────────────────────────────────
+  // Save state to localStorage whenever key values change (but not while reviewing history)
+  useEffect(() => {
+    if (isViewingHistory) return;
+    try {
+      const state = {
+        board, currentPlayer, moveHistory, castlingRights,
+        enPassantTarget, capturedPieces, lastMove, gameStatus,
+        undoStack, gameMode, aiColor, difficulty, selectedTimeControl,
+        flipped, autoFlip, timeoutWinner, timerRunning,
+        whiteTime, blackTime, gameStarted,
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (err) {
+      console.warn('[Persistence] Failed to save game state:', err);
+    }
+  }, [
+    board, currentPlayer, moveHistory, castlingRights, enPassantTarget,
+    capturedPieces, lastMove, gameStatus, undoStack, gameMode, aiColor,
+    difficulty, selectedTimeControl, flipped, autoFlip, timeoutWinner,
+    timerRunning, whiteTime, blackTime, gameStarted, isViewingHistory,
+  ]);
+
   // ─────────────────────────────────────────────────────────────────────────────
   // GAME MODE CHANGE
-  // When switching to AI mode: orient board from human's perspective; disable auto-flip.
-  // When switching to PvP: restore auto-flip.
   // ─────────────────────────────────────────────────────────────────────────────
   const changeGameMode = useCallback((mode) => {
     setGameModeState(mode);
+    // Cancel any pending AI-first delay, reset ready state
+    if (startupDelayRef.current) clearTimeout(startupDelayRef.current);
+    setGameStarted(true); // mode switch resets the gate
     if (mode === 'pvai') {
       setAutoFlip(false);
-      // Will be set to correct orientation after aiColor is known — see changeAiColor
     } else {
       setAutoFlip(true);
     }
@@ -137,9 +218,15 @@ export const useChessGame = () => {
 
   const changeAiColor = useCallback((color) => {
     setAiColor(color);
-    // Human plays opposite of aiColor
+    if (startupDelayRef.current) clearTimeout(startupDelayRef.current);
     const humanColor = color === COLORS.BLACK ? COLORS.WHITE : COLORS.BLACK;
     setFlipped(humanColor === COLORS.BLACK);
+    if (color === COLORS.WHITE) {
+      // AI plays White and goes first — wait for user to press "Start Game"
+      setGameStarted(false);
+    } else {
+      setGameStarted(true); // Human is White, AI responds after human moves
+    }
   }, []);
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -155,8 +242,30 @@ export const useChessGame = () => {
     setFlipped(f => !f);
   }, []);
 
+  // ── Reactive auto-flip sync ───────────────────────────────────────────────────
+  // Ensures the board always faces the active player in PvP mode,
+  // even on initial load from localStorage or when autoFlip is toggled on.
+  useEffect(() => {
+    if (autoFlip && gameMode === 'pvp') {
+      setFlipped(currentPlayer === COLORS.BLACK);
+    }
+  }, [autoFlip, gameMode, currentPlayer]);
+
+  // ── Mount cleanup only ───────────────────────────────────────────────────────
+  useEffect(() => {
+    // On mount: if AI plays White and no moves yet, keep gameStarted=false
+    // so the user can configure settings and press "Start Game" when ready.
+    // (No timer — user controls when game begins.)
+    return () => { if (startupDelayRef.current) clearTimeout(startupDelayRef.current); };
+  }, []); // mount only
+
+  // Explicit "Start Game" action — called by the UI button when playing as Black
+  const startGame = useCallback(() => {
+    setGameStarted(true);
+  }, []);
+
   // ─────────────────────────────────────────────────────────────────────────────
-  // SNAPSHOT BUILDER  (extracted helper)
+  // SNAPSHOT BUILDER
   // ─────────────────────────────────────────────────────────────────────────────
   const buildSnapshot = () => ({
     board:          cloneBoard(board),
@@ -172,24 +281,22 @@ export const useChessGame = () => {
 
   // ─────────────────────────────────────────────────────────────────────────────
   // CORE MOVE COMMIT
-  // Shared by handleSquareClick → promo path, and AI move handler.
-  // All arguments should be computed from the closure values of the caller.
   // ─────────────────────────────────────────────────────────────────────────────
   const commitMove = useCallback((params) => {
     const {
       newBoard, from, to,
       piece, captured, isCapture, isCastle, isEP,
       newRights, newEP,
-      promoType,                 // null | PIECES.QUEEN | ...
-      originBoard,               // board snapshot used for notation
-      originCapturedPieces,      // capturedPieces at time of move
-      originMoveHistory,         // moveHistory at time of move
+      promoType,
+      originBoard,
+      originCapturedPieces,
+      originMoveHistory,
       originTimerRunning,
       originGameStatus,
       originLastMove,
-      originCurrentPlayer,       // the player who made the move
+      originCurrentPlayer,
       originEnPassantTarget,
-      snapshot,                  // full state snapshot for undo
+      snapshot,
     } = params;
 
     const nextPlayer   = opponent(originCurrentPlayer);
@@ -197,7 +304,7 @@ export const useChessGame = () => {
     const newStatus    = getGameStatus(newBoard, nextPlayer, newGameState);
     const inCheck      = newStatus === STATUS.CHECK || newStatus === STATUS.CHECKMATE;
 
-    // ── Sounds ──────────────────────────────────────────────────────────────────
+    // ── Sounds ─────────────────────────────────────────────────────────────────
     if      (newStatus === STATUS.CHECKMATE) playCheckmate();
     else if (newStatus === STATUS.STALEMATE) playGameEnd();
     else if (inCheck)                        playCheck();
@@ -206,7 +313,7 @@ export const useChessGame = () => {
     else if (promoType)                      playPromotion();
     else                                     playMove();
 
-    // ── Captured pieces update ───────────────────────────────────────────────────
+    // ── Captured pieces ─────────────────────────────────────────────────────────
     if (captured) {
       setCapturedPieces(prev => ({
         ...prev,
@@ -214,17 +321,17 @@ export const useChessGame = () => {
       }));
     }
 
-    // ── Move notation ────────────────────────────────────────────────────────────
+    // ── Move notation ───────────────────────────────────────────────────────────
     const notation = buildMoveNotation(
       piece, from, to, isCapture, isCastle, inCheck,
       newStatus === STATUS.CHECKMATE, isEP, promoType
     );
 
-    // ── Timer start on first move ────────────────────────────────────────────────
+    // ── Timer start on first move ───────────────────────────────────────────────
     if (!originTimerRunning && selectedTimeControl) setTimerRunning(true);
 
-    // ── State commit ─────────────────────────────────────────────────────────────
-    setUndoStack(prev => [...prev, snapshot]);
+    // ── State commit ────────────────────────────────────────────────────────────
+    if (snapshot) setUndoStack(prev => [...prev, snapshot]);
     setMoveHistory(prev => [...prev, { notation, color: originCurrentPlayer }]);
     setBoard(newBoard);
     setCurrentPlayer(nextPlayer);
@@ -235,8 +342,13 @@ export const useChessGame = () => {
     setValidMoves([]);
     setLastMove({ from, to });
 
+    setViewingIndex(null); // Always return to live after any move
+
+    // Clear AI highlight when human moves
+    setAiLastMove(null);
+    if (aiLastMoveTimerRef.current) clearTimeout(aiLastMoveTimerRef.current);
+
     if (autoFlip && gameMode === 'pvp') setFlipped(nextPlayer === COLORS.BLACK);
-    // In AI mode, the board stays locked to the human's perspective (autoFlip is false).
   }, [
     selectedTimeControl, autoFlip, gameMode,
     playCheckmate, playGameEnd, playCheck, playCastle, playCapture, playPromotion, playMove,
@@ -246,14 +358,15 @@ export const useChessGame = () => {
   // HUMAN SQUARE CLICK
   // ─────────────────────────────────────────────────────────────────────────────
   const handleSquareClick = useCallback((row, col) => {
-    if (isGameOver) return;
+    if (isGameOver)       return;
     if (promotionPending) return;
-    if (isAIThinking) return;
+    if (isAIThinking)     return;
+    if (isViewingHistory) return; // Block interaction while reviewing history
     if (gameMode === 'pvai' && currentPlayer === aiColor) return;
 
     const piece = board[row][col];
 
-    // ── No selection yet: select own piece ───────────────────────────────────
+    // No selection yet: select own piece
     if (!selectedSquare) {
       if (piece && piece.color === currentPlayer) {
         setSelectedSquare([row, col]);
@@ -276,7 +389,7 @@ export const useChessGame = () => {
     const isLegal = validMoves.some(([r, c]) => r === row && c === col);
     if (!isLegal) { setSelectedSquare(null); setValidMoves([]); return; }
 
-    // ── Compute move details ──────────────────────────────────────────────────
+    // ── Compute move details ────────────────────────────────────────────────────
     const snapshot   = buildSnapshot();
     const newBoard   = cloneBoard(board);
     const from       = [selRow, selCol];
@@ -295,7 +408,7 @@ export const useChessGame = () => {
     newBoard[selRow][selCol] = null;
     if (isCastle) applyCastle(newBoard, currentPlayer, col);
 
-    // ── Castling rights ────────────────────────────────────────────────────────
+    // ── Castling rights ─────────────────────────────────────────────────────────
     const newRights = { white: { ...castlingRights.white }, black: { ...castlingRights.black } };
     if (selectedPiece.type === PIECES.KING) {
       newRights[currentPlayer].kingSide = false; newRights[currentPlayer].queenSide = false;
@@ -314,7 +427,7 @@ export const useChessGame = () => {
     const newEP = (selectedPiece.type === PIECES.PAWN && Math.abs(row - selRow) === 2)
       ? [(selRow + row) / 2, col] : null;
 
-    // ── Promotion: show modal ─────────────────────────────────────────────────
+    // ── Promotion: show modal ───────────────────────────────────────────────────
     const promoRow = currentPlayer === COLORS.WHITE ? 0 : 7;
     if (selectedPiece.type === PIECES.PAWN && row === promoRow) {
       setUndoStack(prev => [...prev, snapshot]);
@@ -331,7 +444,7 @@ export const useChessGame = () => {
       return;
     }
 
-    // ── Commit non-promotion move ──────────────────────────────────────────────
+    // ── Commit non-promotion move ───────────────────────────────────────────────
     commitMove({
       newBoard, from, to, piece: selectedPiece,
       captured, isCapture, isCastle, isEP,
@@ -348,7 +461,7 @@ export const useChessGame = () => {
     });
   }, [
     board, currentPlayer, selectedSquare, validMoves,
-    isGameOver, promotionPending, isAIThinking, gameMode, aiColor,
+    isGameOver, promotionPending, isAIThinking, gameMode, aiColor, isViewingHistory,
     enPassantTarget, castlingRights, capturedPieces, moveHistory,
     timerRunning, gameStatus, lastMove, autoFlip,
     commitMove, buildSnapshot, playMove,
@@ -365,8 +478,6 @@ export const useChessGame = () => {
     const newBoard = cloneBoard(pendingBoard);
     newBoard[row][col] = { type: pieceType, color };
 
-    // Rebuild snapshot from the state AT PROMOTION TIME
-    // (the snapshot before the pawn's move was already pushed in handleSquareClick)
     commitMove({
       newBoard, from, to,
       piece: { type: PIECES.PAWN, color },
@@ -384,7 +495,7 @@ export const useChessGame = () => {
       originLastMove:        lastMove,
       originCurrentPlayer:   color,
       originEnPassantTarget: newEP,
-      snapshot: null,  // snapshot already pushed in handleSquareClick; don't double-push
+      snapshot: null,
     });
 
     setPromotionPending(null);
@@ -396,16 +507,16 @@ export const useChessGame = () => {
 
   // ─────────────────────────────────────────────────────────────────────────────
   // AI TRIGGER EFFECT
-  // Fires when currentPlayer switches to aiColor AND game mode is 'pvai'.
-  // Defines doAIMove inline to capture fresh closure values (valid because
-  // human cannot alter board state while it is the AI's turn).
   // ─────────────────────────────────────────────────────────────────────────────
   useEffect(() => {
     if (gameMode !== 'pvai')              return;
     if (currentPlayer !== aiColor)        return;
     if (isGameOver)                       return;
-    if (aiThinkingRef.current)            return;  // prevent double-trigger
+    if (aiThinkingRef.current)            return;
     if (promotionPending)                 return;
+    if (isViewingHistory)                 return; // Don't think while user reviews history
+    if (!gameStarted)                     return; // Wait for startup delay before AI's first move
+
 
     aiThinkingRef.current = true;
     setIsAIThinking(true);
@@ -414,8 +525,6 @@ export const useChessGame = () => {
     const fen = boardToFEN(board, currentPlayer, castlingRights, enPassantTarget, fullMove);
     const delay = AI_DELAYS[difficulty] ?? 650;
 
-    // Closure values captured here are fresh at effect-run time and guaranteed
-    // stable during AI's turn (no human can change them).
     const snapAtTrigger = {
       board:          cloneBoard(board),
       currentPlayer,
@@ -441,7 +550,6 @@ export const useChessGame = () => {
       if (!coords) return;
       const { fromRow, fromCol, toRow, toCol, promo } = coords;
 
-      // Use the frozen closure board
       const currentBoard    = snapAtTrigger.board;
       const currentEP       = snapAtTrigger.enPassantTarget;
       const currentCastling = snapAtTrigger.castlingRights;
@@ -463,11 +571,10 @@ export const useChessGame = () => {
       let captured = newBoard[toRow][toCol];
       if (isEP) { captured = newBoard[fromRow][toCol]; newBoard[fromRow][toCol] = null; }
 
-      newBoard[toRow][toCol]   = newBoard[fromRow][fromCol];
+      newBoard[toRow][toCol]     = newBoard[fromRow][fromCol];
       newBoard[fromRow][fromCol] = null;
       if (isCastle) applyCastle(newBoard, curPlayer, toCol);
 
-      // ── Promotion (AI always promotes to queen unless specified) ────────────
       const promoRow  = curPlayer === COLORS.WHITE ? 0 : 7;
       const isPromo   = piece.type === PIECES.PAWN && toRow === promoRow;
       const promoType = isPromo ? (UCI_PROMO[promo] || PIECES.QUEEN) : null;
@@ -475,7 +582,6 @@ export const useChessGame = () => {
         newBoard[toRow][toCol] = { type: promoType, color: curPlayer };
       }
 
-      // ── Castling rights update ─────────────────────────────────────────────
       const newRights = {
         white: { ...currentCastling.white },
         black: { ...currentCastling.black },
@@ -497,37 +603,38 @@ export const useChessGame = () => {
       const newEP = (piece.type === PIECES.PAWN && Math.abs(toRow - fromRow) === 2)
         ? [(fromRow + toRow) / 2, toCol] : null;
 
-      // ── Game status ────────────────────────────────────────────────────────
       const nextPlayer = opponent(curPlayer);
       const newStatus  = getGameStatus(newBoard, nextPlayer, { enPassantTarget: newEP, castlingRights: newRights });
       const inCheck    = newStatus === STATUS.CHECK || newStatus === STATUS.CHECKMATE;
 
-      // ── Sounds ────────────────────────────────────────────────────────────
-      if      (newStatus === STATUS.CHECKMATE) playCheckmate();
-      else if (newStatus === STATUS.STALEMATE) playGameEnd();
-      else if (inCheck)                        playCheck();
-      else if (isCastle)                       playCastle();
-      else if (captured || isEP)               playCapture();
-      else if (promoType)                      playPromotion();
-      else                                     playMove();
+      // ── Sounds ─────────────────────────────────────────────────────────────────
+      if      (newStatus === STATUS.CHECKMATE) { playCheckmate(); playAIWin(); }
+      else if (newStatus === STATUS.STALEMATE)   playGameEnd();
+      else if (inCheck)                          playCheck();
+      else if (isCastle)                         playCastle();
+      else if (captured || isEP)                 playCapture();
+      else if (promoType)                        playPromotion();
+      else                                       playMove();
 
-      // ── Update captured pieces ─────────────────────────────────────────────
       if (captured) {
         setCapturedPieces(prev => ({
           ...prev, [curPlayer]: [...prev[curPlayer], captured],
         }));
       }
 
-      // ── Notation ──────────────────────────────────────────────────────────
       const notation = buildMoveNotation(
         piece, from, to, isCapture, isCastle, inCheck,
         newStatus === STATUS.CHECKMATE, isEP, promoType
       );
 
-      // ── Timer start ───────────────────────────────────────────────────────
       if (!snapAtTrigger.timerRunning && selectedTimeControl) setTimerRunning(true);
 
-      // ── Commit state ──────────────────────────────────────────────────────
+      // ── AI move highlight ───────────────────────────────────────────────────────
+      if (aiLastMoveTimerRef.current) clearTimeout(aiLastMoveTimerRef.current);
+      setAiLastMove({ from, to });
+      aiLastMoveTimerRef.current = setTimeout(() => setAiLastMove(null), AI_HIGHLIGHT_MS);
+
+      // ── Commit state ────────────────────────────────────────────────────────────
       setUndoStack(prev => [...prev, snapAtTrigger]);
       setMoveHistory(prev => [...prev, { notation, color: curPlayer }]);
       setBoard(newBoard);
@@ -538,7 +645,7 @@ export const useChessGame = () => {
       setSelectedSquare(null);
       setValidMoves([]);
       setLastMove({ from, to });
-      // Board stays locked to human's perspective in AI mode
+      setViewingIndex(null); // Return to live after AI move
     };
 
     const timerId = setTimeout(() => getBestMove(fen, difficulty, doAIMove), delay);
@@ -546,15 +653,10 @@ export const useChessGame = () => {
     return () => {
       cancelled = true;
       clearTimeout(timerId);
-      // Note: we do NOT reset aiThinkingRef or isAIThinking here because
-      // if the effect is cancelled due to a real state change (e.g., new game),
-      // those resets should come from restartGame or the new effect's cleanup.
     };
   }, [
-    // Trigger conditions ─ fine to include board/castlingRights since:
-    // • Human can't change them while it's AI's turn.
-    // • They're in the closure for building the snapshot and FEN.
     currentPlayer, gameMode, aiColor, isGameOver, promotionPending, difficulty,
+    isViewingHistory, gameStarted,
     board, castlingRights, enPassantTarget, moveHistory, capturedPieces,
     lastMove, timerRunning, gameStatus, selectedTimeControl,
     getBestMove,
@@ -562,18 +664,61 @@ export const useChessGame = () => {
   ]);
 
   // ─────────────────────────────────────────────────────────────────────────────
+  // MOVE HISTORY NAVIGATION
+  // ─────────────────────────────────────────────────────────────────────────────
+  const navigateToMove = useCallback((idx) => {
+    // idx: 0 = initial board (undoStack[0]), N = live
+    const maxIdx = undoStack.length; // total moves played
+    if (idx === null || idx >= maxIdx) {
+      setViewingIndex(null);
+    } else {
+      setViewingIndex(Math.max(0, idx));
+    }
+    setSelectedSquare(null);
+    setValidMoves([]);
+  }, [undoStack.length]);
+
+  const returnToLive = useCallback(() => {
+    setViewingIndex(null);
+    setSelectedSquare(null);
+    setValidMoves([]);
+  }, []);
+
+  const prevMove = useCallback(() => {
+    if (undoStack.length === 0) return;
+    if (viewingIndex === null) {
+      // Go back one from live
+      setViewingIndex(undoStack.length - 1);
+    } else if (viewingIndex > 0) {
+      setViewingIndex(v => v - 1);
+    }
+    setSelectedSquare(null);
+    setValidMoves([]);
+  }, [viewingIndex, undoStack.length]);
+
+  const nextMove = useCallback(() => {
+    if (viewingIndex === null) return; // Already at live
+    if (viewingIndex >= undoStack.length - 1) {
+      // One step brings us back to live
+      setViewingIndex(null);
+    } else {
+      setViewingIndex(v => v + 1);
+    }
+    setSelectedSquare(null);
+    setValidMoves([]);
+  }, [viewingIndex, undoStack.length]);
+
+  // ─────────────────────────────────────────────────────────────────────────────
   // UNDO MOVE
-  // In AI mode: if undoing would restore the AI's turn, undo one more move so the
-  // human is always the active player after an undo.
   // ─────────────────────────────────────────────────────────────────────────────
   const undoMove = useCallback(() => {
-    if (isAIThinking) return;  // block undo while AI is thinking
+    if (isAIThinking)          return;
     if (undoStack.length === 0) return;
+    if (isViewingHistory)      return; // Block undo while reviewing
 
     let stack = [...undoStack];
     let prev  = stack.pop();
 
-    // If restoring this snapshot would put us on the AI's turn, skip one more
     if (gameMode === 'pvai' && prev.currentPlayer === aiColor && stack.length > 0) {
       prev = stack.pop();
     }
@@ -592,16 +737,25 @@ export const useChessGame = () => {
     setSelectedSquare(null);
     setValidMoves([]);
     setPromotionPending(null);
+    setViewingIndex(null);
+    setAiLastMove(null);
+    if (aiLastMoveTimerRef.current) clearTimeout(aiLastMoveTimerRef.current);
 
     if (autoFlip && gameMode === 'pvp') setFlipped(prev.currentPlayer === COLORS.BLACK);
-  }, [undoStack, autoFlip, isAIThinking, gameMode, aiColor]);
+  }, [undoStack, autoFlip, isAIThinking, gameMode, aiColor, isViewingHistory]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // RESTART GAME
   // ─────────────────────────────────────────────────────────────────────────────
   const restartGame = useCallback(() => {
+    // Clear persistence
+    try { localStorage.removeItem(STORAGE_KEY); } catch {}
+
     aiThinkingRef.current = false;
     setIsAIThinking(false);
+    // Cancel any pending startup delay and reset initialized flag
+    if (startupDelayRef.current) clearTimeout(startupDelayRef.current);
+    setGameStarted(false);
     setBoard(getInitialBoard());
     setCurrentPlayer(COLORS.WHITE);
     setSelectedSquare(null);
@@ -616,38 +770,78 @@ export const useChessGame = () => {
     setTimerRunning(false);
     setTimeoutWinner(null);
     setUndoStack([]);
+    setViewingIndex(null);
+    setAiLastMove(null);
+    if (aiLastMoveTimerRef.current) clearTimeout(aiLastMoveTimerRef.current);
     resetTimer(selectedTimeControl ?? 0);
     playGameStart();
 
-    // In AI mode: orient board so human is at bottom
     if (gameMode === 'pvai') {
       const humanIsBlack = aiColor === COLORS.WHITE;
       setFlipped(humanIsBlack);
       setAutoFlip(false);
+      if (humanIsBlack) {
+        // AI plays White and goes first — wait for user to press "Start Game"
+        // gameStarted stays false (already set above)
+      } else {
+        setGameStarted(true); // Human is White, no gate needed
+      }
     } else {
       setFlipped(false);
       setAutoFlip(true);
+      setGameStarted(true); // PvP — no gate needed
     }
   }, [selectedTimeControl, resetTimer, playGameStart, gameMode, aiColor]);
+
+  // ─────────────────────────────────────────────────────────────────────────────
+  // CAN NAV
+  // ─────────────────────────────────────────────────────────────────────────────
+  const canGoBack = undoStack.length > 0 && (viewingIndex === null || viewingIndex > 0);
+  const canGoForward = viewingIndex !== null;
 
   // ─────────────────────────────────────────────────────────────────────────────
   // EXPOSE
   // ─────────────────────────────────────────────────────────────────────────────
   return {
-    // Board / game
-    board, currentPlayer, selectedSquare, validMoves,
-    gameStatus, moveHistory, capturedPieces, lastMove,
-    promotionPending, flipped, autoFlip, timeoutWinner,
+    // Board / game (display-aware)
+    board:         displayedBoard,
+    liveBoard:     board,
+    currentPlayer: displayedCurrentPlayer,
+    selectedSquare: isViewingHistory ? null : selectedSquare,
+    validMoves:     isViewingHistory ? []   : validMoves,
+    gameStatus,
+    moveHistory,
+    capturedPieces,
+    lastMove:      displayedLastMove,
+    aiLastMove,
+    promotionPending,
+    flipped,
+    autoFlip,
+    timeoutWinner,
     // Timer
     whiteTime, blackTime, timerRunning, selectedTimeControl, changeTimeControl,
     // Sound
     isMuted, toggleMute,
+    isVoiceMuted, toggleVoiceMute,
     // AI
     gameMode, aiColor, difficulty, isAIThinking, engineReady,
     changeGameMode, changeAiColor,
     setDifficulty,
     // Undo
-    canUndo: undoStack.length > 0 && !isAIThinking,
+    canUndo: undoStack.length > 0 && !isAIThinking && !isViewingHistory,
+    // History navigation
+    viewingIndex,
+    isViewingHistory,
+    highlightedMoveIndex,
+    canGoBack,
+    canGoForward,
+    navigateToMove,
+    returnToLive,
+    prevMove,
+    nextMove,
+    // Game init phase
+    gameStarted,
+    startGame,
     // Actions
     handleSquareClick, handlePromotion, undoMove,
     restartGame, flipBoard, toggleAutoFlip,

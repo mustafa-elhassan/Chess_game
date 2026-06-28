@@ -3,21 +3,36 @@
  * Manages two independent countdown clocks (white & black).
  * The active side's clock ticks; the other is frozen.
  * When a side reaches 0, onTimeout(color) is called once.
+ *
+ * Added: optional savedWhiteTime / savedBlackTime to restore persisted timer.
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 
-export const useChessTimer = ({ initialSeconds, activeSide, running, onTimeout }) => {
-  const [whiteTime, setWhiteTime] = useState(initialSeconds);
-  const [blackTime, setBlackTime] = useState(initialSeconds);
+export const useChessTimer = ({
+  initialSeconds,
+  savedWhiteTime,
+  savedBlackTime,
+  activeSide,
+  running,
+  onTimeout,
+}) => {
+  const [whiteTime, setWhiteTime] = useState(
+    () => (savedWhiteTime != null ? savedWhiteTime : (initialSeconds ?? 0))
+  );
+  const [blackTime, setBlackTime] = useState(
+    () => (savedBlackTime != null ? savedBlackTime : (initialSeconds ?? 0))
+  );
   const timedOutRef = useRef(false);
   const intervalRef = useRef(null);
 
   // Reset when initialSeconds changes (new game / time-control change)
-  const reset = useCallback((secs) => {
+  const reset = useCallback((secs, opts = {}) => {
     timedOutRef.current = false;
-    setWhiteTime(secs ?? initialSeconds);
-    setBlackTime(secs ?? initialSeconds);
+    const w = opts.white ?? secs ?? initialSeconds;
+    const b = opts.black ?? secs ?? initialSeconds;
+    setWhiteTime(w);
+    setBlackTime(b);
   }, [initialSeconds]);
 
   useEffect(() => {

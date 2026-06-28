@@ -1,49 +1,32 @@
 /**
  * Piece.jsx
- * Renders a chess piece using Unicode symbols.
- * Black pieces have a white outline for high contrast on dark squares.
+ * Renders a chess piece as an SVG image (Lichess cburnett set).
+ * Looks identical to pieces on Chess.com / Lichess.
  */
 
-import { PIECE_UNICODE } from '../utils/boardSetup';
+import { getPieceUrl } from '../utils/pieceImages';
 
-const Piece = ({ piece, size = 'text-4xl' }) => {
+const Piece = ({ piece, isDragSource }) => {
   if (!piece) return null;
-  const symbol = PIECE_UNICODE[piece.color]?.[piece.type] ?? '?';
-  const isBlack = piece.color === 'black';
+  const url = getPieceUrl(piece.color, piece.type);
+  if (!url) return null;
 
   return (
-    <span
-      className={`chess-piece ${size} select-none leading-none ${isBlack ? 'black-piece' : 'white-piece'}`}
-      style={
-        isBlack
-          ? {
-              // White multi-layer outline for maximum contrast
-              textShadow: [
-                '-1.5px -1.5px 0 rgba(255,255,255,0.9)',
-                ' 1.5px -1.5px 0 rgba(255,255,255,0.9)',
-                '-1.5px  1.5px 0 rgba(255,255,255,0.9)',
-                ' 1.5px  1.5px 0 rgba(255,255,255,0.9)',
-                '0 0 8px rgba(255,255,255,0.15)',
-              ].join(', '),
-              filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.7))',
-              color: '#0a0a0a',
-            }
-          : {
-              // Dark outline for white pieces
-              textShadow: [
-                '0  1px 3px rgba(0,0,0,0.9)',
-                '0 -1px 0   rgba(0,0,0,0.6)',
-                '1px 0  0   rgba(0,0,0,0.6)',
-                '-1px 0 0   rgba(0,0,0,0.6)',
-              ].join(', '),
-              filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.5))',
-              color: '#fafafa',
-            }
-      }
-      aria-label={`${piece.color} ${piece.type}`}
-    >
-      {symbol}
-    </span>
+    <img
+      src={url}
+      alt={`${piece.color} ${piece.type}`}
+      draggable={false}
+      style={{
+        width:         '88%',
+        height:        '88%',
+        objectFit:     'contain',
+        userSelect:    'none',
+        pointerEvents: 'none',
+        opacity:       isDragSource ? 0.15 : 1,
+        transition:    'opacity 0.1s ease',
+        filter:        'drop-shadow(1px 2px 4px rgba(0,0,0,0.45))',
+      }}
+    />
   );
 };
 
